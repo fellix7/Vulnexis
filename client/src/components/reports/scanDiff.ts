@@ -152,7 +152,7 @@ export function slugify(text: string): string {
   return slug || 'project'
 }
 
-export function exportFileName(rec: ScanRecord, ext: 'md' | 'json'): string {
+export function exportFileName(rec: ScanRecord, ext: 'md' | 'json' | 'pdf'): string {
   const d = new Date(rec.result.scannedAt)
   const date = (Number.isNaN(d.getTime()) ? new Date() : d).toISOString().slice(0, 10)
   return `vulnera-report-${slugify(rec.projectName)}-${date}.${ext}`

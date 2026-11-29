@@ -80,7 +80,7 @@ To give the upload this context, choose the **project folder** (step 2 on `/scan
 
 ## 4. Reports and history (`/reports`)
 
-- Download the report as **Markdown** or **JSON**.
+- **Download report** opens a popup: choose **PDF** (formatted, for sharing and printing) or **Markdown** (plain text for GitHub, Notion or a ticket). **Download JSON** gives the raw data.
 - Without an account, your last 8 scans are saved **in this browser only**. Open, delete or clear them at any time.
 - **Compare** two scans to see what your upgrades fixed.
 

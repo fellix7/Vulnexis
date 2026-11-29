@@ -25,7 +25,7 @@ Indian student teams, two-person startups and small agencies ship Node.js apps t
 3. **Calls tools:** OSV.dev (facts), FIRST EPSS + CISA KEV (real-world exploitation), npm registry (versions), Gemini (reads your code).
 4. **Decides:** ranks with fixed, published rules; Gemini can only *raise* a priority when it finds your code calling the vulnerable function, and every code citation is re-checked against the real file.
 5. **Verifies the fix:** re-queries each upgrade target so a fix never lands on another vulnerable version. If there is no clean version, it says so.
-6. **Reports:** the fix order with exact `npm` commands, exported as Markdown or JSON, with history and side-by-side compare.
+6. **Reports:** the fix order with exact `npm` commands, downloaded as a PDF, Markdown or JSON file, with history and side-by-side compare.
 
 **Honesty rules the agent cannot break:** facts come only from OSV.dev; AI never adds or removes a vulnerability; "not found" is shown as "needs review", never "safe"; when unsure it says "uncertain"; it gives information, not legal advice.
 
@@ -37,7 +37,7 @@ Indian student teams, two-person startups and small agencies ship Node.js apps t
 | `/agent` | Full trace: tools used, decisions, sources cited |
 | `/overview` → `/findings` → any finding | Why it was ranked, code evidence, verified fix |
 | `/remediation` | Exact `npm` commands, verified vs not |
-| `/reports` | Markdown / JSON export, history, compare two scans |
+| `/reports` | PDF, Markdown or JSON report, history, compare two scans |
 
 No network? **Scan the bundled sample** or **Explore demo data** on `/scan`.
 

@@ -79,7 +79,7 @@ curl -sN -X POST localhost:8787/api/scan/stream -H 'content-type: application/js
 | 4 | Open a Fix-now finding | Reasons, advisory, chain, code evidence with file:line (if the key is set), verified fix |
 | 5 | `/agent` | Same steps, tool list, sources cited, the five rules |
 | 6 | `/remediation` → copy a command | Clipboard has the exact command |
-| 7 | `/reports` → download Markdown and JSON | Files download; history lists the scan |
+| 7 | `/reports` → **Download report** → PDF, then again → Markdown; then **Download JSON** | Popup opens with both choices, closes after each pick and on Esc; a multi-page A4 PDF and a .md file download; history lists the scan |
 | 8 | Paste `https://github.com/expressjs/express` (no lockfile) | Clear error: "No package-lock.json found…", with Try again |
 | 9 | Paste `not a link` | Inline hint; Run agent stays disabled |
 | 10 | Stop the server and reload `/scan` | "API not reachable" banner, demo data still available |

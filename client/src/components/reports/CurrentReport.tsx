@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { copyText, downloadText } from '../../lib/download'
+import { copyText, downloadBlob, downloadText } from '../../lib/download'
 import { buildJson, buildMarkdown } from '../../lib/report'
 import { TIER_ORDER } from '../../lib/tiers'
 import { formatScanTime, tierCounts } from '../../lib/selectors'
@@ -7,6 +7,7 @@ import type { ScanRecord } from '../../state/store'
 import { SourceBadge, TierBadge } from '../ui/Badges'
 import { Icon } from '../ui/Icon'
 import { AiStatusTag } from './AiStatusTag'
+import { DownloadReportDialog, type ReportFormat } from './DownloadReportDialog'
 import { exportFileName, reviewerDecisions } from './scanDiff'
 
 const PREVIEW_LINES = 25
@@ -18,6 +19,13 @@ export function CurrentReport({ current }: { current: ScanRecord }) {
   const lines = useMemo(() => markdown.split('\n'), [markdown])
   const counts = useMemo(() => tierCounts(result.findings, review), [result, review])
   const decisions = useMemo(() => reviewerDecisions(result.findings, review).length, [result, review])
+
+  const [dialogOpen, setDialogOpen] = useState(false)
+  async function downloadReport(format: ReportFormat) {
+    if (format === 'md') return downloadText(exportFileName(current, 'md'), markdown, 'text/markdown')
+    const { buildPdf } = await import('../../lib/reportPdf') // jsPDF loads only when someone asks for a PDF
+    downloadBlob(exportFileName(current, 'pdf'), buildPdf(result, review, { projectName: current.projectName, demo }))
+  }
 
   const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timer = useRef<number | undefined>(undefined)
@@ -86,13 +94,9 @@ export function CurrentReport({ current }: { current: ScanRecord }) {
           </div>
 
           <div className="cluster">
-            <button
-              type="button"
-              className="btn btn--primary"
-              onClick={() => downloadText(exportFileName(current, 'md'), markdown, 'text/markdown')}
-            >
+            <button type="button" className="btn btn--primary" onClick={() => setDialogOpen(true)} aria-haspopup="dialog">
               <Icon name="download" size={14} />
-              Download Markdown report
+              Download report
             </button>
             <button
               type="button"
@@ -125,6 +129,7 @@ export function CurrentReport({ current }: { current: ScanRecord }) {
           </p>
         </div>
       </div>
+      <DownloadReportDialog open={dialogOpen} onClose={() => setDialogOpen(false)} onPick={downloadReport} />
     </section>
   )
 }
