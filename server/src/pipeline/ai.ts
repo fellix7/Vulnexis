@@ -13,12 +13,8 @@ import type { AiVerdict, Finding, SourceFile } from '../types.js';
 export const DEFAULT_MODEL = 'gemini-2.5-flash-lite'; // override with GEMINI_MODEL
 const DEFAULT_LIMIT = 30;
 const CONCURRENCY = 4;
-const CALL_TIMEOUT_MS = 90_000; // one call now covers a whole package
+const CALL_TIMEOUT_MS = 45_000; // one call covers a whole package; flash-lite answers in seconds
 const BATCH_SIZE = 12; // advisories per call
-// When every answer is replayed from a saved analysis there is no network wait; keep the loading state
-// visible for a realistic time instead of flashing results instantly.
-const REPLAY_DELAY_PER_CALL_MS = 2000;
-const REPLAY_DELAY_MAX_MS = 15_000;
 // Only line windows around imports and uses are ever sent, never whole files.
 const MAX_FILE_CHARS = 12_000; // per file
 const MAX_TOTAL_CODE_CHARS = 40_000; // per call
@@ -27,6 +23,8 @@ const CONTEXT_LINES = 8;
 const MAX_API_NAMES = 10;
 const AI_MAX_WAIT_MS_DEFAULT = 60_000; // AI_MAX_WAIT_MS: longest single wait for a Gemini slot before the AI step gives up
 const AI_MAX_CALLS_DEFAULT = 20; // AI_MAX_CALLS_PER_SCAN: live Gemini calls per scan
+const AI_BUDGET_MS_DEFAULT = 45_000; // AI_BUDGET_MS: the whole code check must fit in this, so a scan never waits minutes on AI
+const MIN_CALL_MS = 5_000; // do not start a call with less time than this left in the budget
 const MAX_LINE_CHARS = 300; // long (minified) lines are truncated before being sent
 const MAX_ADVISORY_CHARS = 6000;
 const MAX_REASONING_CHARS = 500;
@@ -406,14 +404,17 @@ let rotation = 0; // round-robin tie breaker when several keys are free
 
 const maxWaitMs = () => Math.max(0, Number(process.env.AI_MAX_WAIT_MS) || AI_MAX_WAIT_MS_DEFAULT);
 const maxCalls = () => Math.max(0, Number(process.env.AI_MAX_CALLS_PER_SCAN) || AI_MAX_CALLS_DEFAULT);
+const aiBudgetMs = () => Math.max(0, Number(process.env.AI_BUDGET_MS) || AI_BUDGET_MS_DEFAULT);
 
 /** The AI step must stop for the rest of this scan (too busy, or the per-scan call limit). Never escapes analyzeFindings. */
 export class AiStopError extends Error {
   constructor(
-    public reason: 'busy' | 'limit',
+    public reason: 'busy' | 'limit' | 'time',
     public waitMs = 0,
   ) {
-    super(reason === 'busy' ? `Gemini is busy (next free slot in ${Math.round(waitMs / 1000)}s)` : 'AI call limit for this scan reached');
+    super(
+      reason === 'busy' ? `Gemini is busy (next free slot in ${Math.round(waitMs / 1000)}s)` : reason === 'time' ? 'AI time budget for this scan used up' : 'AI call limit for this scan reached',
+    );
   }
 }
 
@@ -454,9 +455,8 @@ async function waitUntil(start: number) {
  * Pick the usable (model, key) with the earliest free slot, best model first; keys tied for the earliest slot take turns.
  * Returns the soonest wait when nothing is within the wait budget (the caller decides to wait or stop).
  */
-export function pickKey(pool: GeminiPool, now = Date.now()): { model: string; entry: GeminiPool[number] } | { soonestMs: number } {
+export function pickKey(pool: GeminiPool, now = Date.now(), budget = maxWaitMs()): { model: string; entry: GeminiPool[number] } | { soonestMs: number } {
   let soonest = Infinity;
-  const budget = maxWaitMs();
   for (const model of modelList()) {
     let best: GeminiPool[number] | undefined;
     let bestStart = Infinity;
@@ -545,15 +545,19 @@ async function callModel<T>(
 export async function callGemini<T>(
   pool: GeminiPool,
   args: { system: string; prompt: string; schema: object; parse: (raw: unknown) => T },
+  opts?: { deadline?: number },
 ): Promise<T> {
   let lastErr: unknown;
   let rounds = 0;
   for (;;) {
     throwIfScanAborted();
-    const pick = pickKey(pool);
+    // With a deadline, only take a slot that starts early enough for the call to finish inside the AI budget.
+    const left = opts?.deadline === undefined ? Infinity : opts.deadline - Date.now() - MIN_CALL_MS;
+    if (left <= 0) throw new AiStopError('time');
+    const pick = pickKey(pool, Date.now(), Math.min(maxWaitMs(), left));
     if ('soonestMs' in pick) {
       if (pick.soonestMs === Infinity) throw lastErr ?? new Error('No Gemini key and model combination is currently available');
-      throw new AiStopError('busy', pick.soonestMs);
+      throw new AiStopError(pick.soonestMs > maxWaitMs() ? 'busy' : 'time', pick.soonestMs);
     }
     const { model, entry } = pick;
     const id = `${entry.label}:${model}`;
@@ -759,7 +763,7 @@ async function analyzeChunk(
   importingFiles: string[],
   sources: SourceFile[],
   verdicts: Map<string, AiVerdict>,
-  budget: { calls: number; max: number },
+  budget: { calls: number; max: number; deadline?: number },
 ): Promise<boolean> {
   let live = false;
   const scanStats = stats(); // the cache runs its fetcher outside this scan's context, so take the counters now
@@ -789,7 +793,7 @@ async function analyzeChunk(
       prompt: BATCH_USER_PROMPT({ pkg: pkgName, advisories, code: code.text }),
       schema: BATCH_SCHEMA,
       parse: toBatch,
-    });
+    }, { deadline: budget.deadline });
   });
   const byId = new Map(items.map((i) => [i.advisoryId, i]));
 
@@ -815,6 +819,15 @@ async function analyzeChunk(
   return live;
 }
 
+/**
+ * Findings the code check can change: a confirmed call raises only high/critical production findings to Fix now
+ * (tierFor in score.ts), so dev-only and lower-severity findings are skipped: checking them costs time and changes
+ * nothing. Direct dependencies only: their imports are what the code check can find.
+ */
+export function aiCandidate(f: Finding): boolean {
+  return f.pkg.direct && !f.pkg.dev && (f.advisory.severity === 'HIGH' || f.advisory.severity === 'CRITICAL');
+}
+
 export async function analyzeFindings(
   findings: Finding[],
   sources: SourceFile[],
@@ -832,14 +845,14 @@ export async function analyzeFindings(
     const pool = poolOverride ?? buildPool();
     if (pool.length === 0) pool.push({ label: 'key 1', client: new GoogleGenAI({ apiKey: 'offline-no-key' }) });
 
-    // Top `limit` direct-dependency findings, grouped by package so each package costs one call per chunk.
+    // Top `limit` candidates (see aiCandidate), most urgent first, grouped by package so each package costs one call per chunk.
     const limit = Math.max(0, opts?.limit ?? DEFAULT_LIMIT);
     const seen = new Set<string>();
     const byPackage = new Map<string, Item[]>();
     let taken = 0;
     for (const f of findings) {
       if (taken >= limit) break;
-      if (!f.pkg.direct) continue;
+      if (!aiCandidate(f)) continue;
       const key = findingKey(f.pkg, f.advisory);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -852,7 +865,7 @@ export async function analyzeFindings(
     let geminiOk = 0;
     let geminiFailed = 0;
     let liveCalls = 0;
-    const budget = { calls: 0, max: maxCalls() };
+    const budget = { calls: 0, max: maxCalls(), deadline: startedAt + aiBudgetMs() };
     let stop: AiStopError | null = null;
     let notChecked = 0;
     const groups = [...byPackage.entries()];
@@ -903,15 +916,13 @@ export async function analyzeFindings(
       warnings.push(
         (stop as AiStopError).reason === 'limit'
           ? `The AI code check reached its limit of ${budget.max} calls for one scan, so ${pk} not checked; their priorities come from the rules only.`
-          : `The AI code check was busy, so ${n} ${n === 1 ? 'package was' : 'packages were'} not checked; their priorities come from the rules only.`,
+          : (stop as AiStopError).reason === 'time'
+            ? `The AI code check has ${Math.round(aiBudgetMs() / 1000)} seconds per scan, so ${pk} not checked; their priorities come from the rules only. A paid Gemini key (GEMINI_RPM=60) checks more in the same time.`
+            : `The AI code check was busy, so ${pk} not checked; their priorities come from the rules only.`,
       );
     }
 
-    if (geminiOk > 0 && liveCalls === 0) {
-      const target = Math.min(REPLAY_DELAY_MAX_MS, REPLAY_DELAY_PER_CALL_MS * geminiOk);
-      await abortableSleep(Math.max(0, target - (Date.now() - startedAt)));
-      console.log(`[ai] ${geminiOk} AI call(s) served from saved analysis, no live Gemini call`);
-    }
+    if (geminiOk > 0 && liveCalls === 0) console.log(`[ai] ${geminiOk} AI call(s) served from saved analysis, no live Gemini call`);
 
     return { verdicts, status: geminiFailed > 0 && geminiOk === 0 ? 'error' : 'ok', warnings };
   } catch (e) {

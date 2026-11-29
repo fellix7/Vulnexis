@@ -6,7 +6,7 @@ import type { Advisory, Severity } from '../types.js';
 
 const OSV = 'https://api.osv.dev/v1';
 const BATCH_SIZE = 500;
-export const DETAIL_CONCURRENCY = 8;
+export const DETAIL_CONCURRENCY = 16; // = HTTP_MAX_PER_HOST: one advisory per request, so use every connection
 
 // ---------- HTTP ----------
 

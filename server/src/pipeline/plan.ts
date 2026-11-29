@@ -50,7 +50,7 @@ export function candidateFor(current: string, advisories: Advisory[]): string | 
   return candidate;
 }
 
-const REGISTRY_CONCURRENCY = 8;
+const REGISTRY_CONCURRENCY = 16;
 
 /**
  * Smallest verified-clean version per vulnerable package, or null. Lookups are batched:

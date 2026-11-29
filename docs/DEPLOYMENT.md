@@ -18,6 +18,7 @@
 | `OFFLINE` | `0` | `1` = answer only from `data/snapshots` (demo without network) |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | none | Route all outbound requests through a proxy (college/office networks) |
 | `NODE_EXTRA_CA_CERTS` | none | Extra certificate file (.pem) for networks that inspect HTTPS. The OS certificate store is already trusted on Node 22.15+ |
+| `AI_BUDGET_MS` | `45000` | Total time the AI code check may take per scan; packages it cannot reach in time keep their rule-based priority. With the free tier (4 calls a minute) that is about 3 packages; a paid key with `GEMINI_RPM=60` checks far more in the same time |
 | `MAX_CONCURRENT_SCANS` | `4` | Scans allowed at once per process; extra requests get a 429 "busy" message |
 
 Never commit `.env`; it is git-ignored.

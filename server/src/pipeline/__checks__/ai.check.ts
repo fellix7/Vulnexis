@@ -5,6 +5,7 @@ import { findingKey } from '../../keys.js';
 import type { AiVerdict, Finding, SourceFile } from '../../types.js';
 import {
   AiStopError,
+  aiCandidate,
   abortableSleep,
   analyzeFindings,
   callGemini,
@@ -432,6 +433,32 @@ const rateLimited = (secs: number) => () => { throw new Error(`429 RESOURCE_EXHA
   assert.equal(r2.verdicts.size, 0);
   passed++;
   console.log('ok  budget: busy keys -> warning, no verdicts, no throw');
+
+  // Time budget: at 4 calls a minute only the first package fits in a 7 s budget; the rest are skipped at once
+  // (no 15 s waits), with a warning naming the budget.
+  resetGeminiState();
+  process.env.AI_MAX_WAIT_MS = '60000';
+  process.env.GEMINI_RPM = '4';
+  process.env.AI_BUDGET_MS = '7000';
+  const srcs3 = ['pf', 'pg', 'ph'].map((n) => ({ path: `src/${n}.js`, content: `const x = require('${n}');\nx.go();// ${Math.random()}` }));
+  const calls3: string[] = [];
+  setGeminiPoolForTest([stub('key 1', () => okBody('ID-pf'), calls3)]);
+  const t3 = Date.now();
+  const r3 = await analyzeFindings(['pf', 'pg', 'ph'].map(mk), srcs3);
+  assert.ok(Date.now() - t3 < 3000, `took ${Date.now() - t3} ms`);
+  assert.equal(calls3.length, 1);
+  assert.ok(r3.warnings.some((w) => /has 7 seconds per scan, so 2 packages were not checked/.test(w)), r3.warnings.join('|'));
+  delete process.env.AI_BUDGET_MS;
+  passed++;
+  console.log('ok  budget: AI_BUDGET_MS skips what cannot start in time, without waiting');
+
+  // Candidates: a confirmed call can only raise high/critical production findings, so the others are never sent.
+  const dev = { ...mk('pi'), pkg: { ...mk('pi').pkg, dev: true } };
+  const moderate = { ...mk('pj'), advisory: { ...mk('pj').advisory, severity: 'MODERATE' as const } };
+  const transitive = { ...mk('pk'), pkg: { ...mk('pk').pkg, direct: false } };
+  assert.deepEqual([mk('pl'), dev, moderate, transitive].map(aiCandidate), [true, false, false, false]);
+  passed++;
+  console.log('ok  candidates: only direct, production, high/critical findings go to the code check');
   setGeminiPoolForTest(undefined);
   resetGeminiState();
 }

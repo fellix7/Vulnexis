@@ -22,7 +22,7 @@ import { callerOf, identify, requireKeyCaller } from './caller.js';
 import { dbEnabled } from './db/pool.js';
 import { admit, refund } from './quota.js';
 import { save as saveScan, scansRoutes, TOO_BIG_NOTE } from './scansStore.js';
-import { analyzeFindings } from './pipeline/ai.js';
+import { aiCandidate, analyzeFindings } from './pipeline/ai.js';
 import { enrich } from './pipeline/enrich.js';
 import { matchPackages } from './pipeline/match.js';
 import { planUpgrades } from './pipeline/plan.js';
@@ -222,6 +222,14 @@ async function runScan(req: ScanRequest, onStep?: (step: AgentStep) => void, sig
     throw new ScanError(e instanceof Error ? e.message : 'Could not read the lockfile.');
   }
 
+  // Independent work starts as soon as its inputs exist, so the steps below overlap instead of queueing.
+  // A promise started early gets a no-op catch (no unhandled rejection); its step awaits it and reports any error.
+  const early = <T>(p: Promise<T>) => (p.catch(() => {}), p);
+  // Architecture mapping needs only the packages and files: run it while OSV is queried.
+  const contextEarly = contextFiles.length || sources.length
+    ? early(buildContextAsync({ lockfile, sources, contextFiles, base, truncated, trustDeclarations: !req.repoUrl }, packages))
+    : undefined;
+
   const matches = await agent.run(
     'osv',
     `Matching ${plural(packages.length, 'package')} against OSV.dev`,
@@ -239,6 +247,8 @@ async function runScan(req: ScanRequest, onStep?: (step: AgentStep) => void, sig
     },
   );
   const advisories = [...new Map(matches.map((m) => [m.advisory.id, m.advisory])).values()];
+  // Upgrade verification needs only the matches: run it during enrichment, mapping and the AI code check.
+  const plansEarly = early(planUpgrades(matches));
 
   const enriched = await agent.run(
     'enrich',
@@ -260,7 +270,7 @@ async function runScan(req: ScanRequest, onStep?: (step: AgentStep) => void, sig
   // Architecture context: which processes run, where they are exposed, and which code each one loads.
   let exposureOf: ((pkg: Package) => ExposureVerdict | undefined) | undefined;
   let context: ScanResult['context'];
-  if (matches.length && (contextFiles.length || sources.length)) {
+  if (matches.length && contextEarly) {
     const built = await agent.run(
       'context',
       'Mapping the architecture: entry points, exposure and login walls',
@@ -270,8 +280,8 @@ async function runScan(req: ScanRequest, onStep?: (step: AgentStep) => void, sig
           : `no deployment files; import graph of ${plural(sources.length, 'source file')} and the servers they start`,
         sources: [SOURCES.ssvc, SOURCES.vex],
       },
-      // A repository scanned by link belongs to someone else: its vulnera.yml is shown but cannot lower anything.
-      () => buildContextAsync({ lockfile, sources, contextFiles, base, truncated, trustDeclarations: !req.repoUrl }, packages),
+      // A repository scanned by link belongs to someone else: its vulnera.yml is shown but cannot lower anything (set above).
+      () => contextEarly,
       (v) => {
         if (!v) return { output: 'Nothing to map', decision: 'Ranking uses the published rules only.' };
         const c = v.context;
@@ -295,18 +305,20 @@ async function runScan(req: ScanRequest, onStep?: (step: AgentStep) => void, sig
   // First pass without AI gives the order Gemini works through (most urgent first).
   const ranked = scoreFindings(matches, enriched.map, undefined, { exposureOf });
   const tiers = (fs: Finding[]) => TIER_ORDER.map((t) => `${fs.filter((f) => f.tier === t).length} ${TIER_NAME[t]}`).join(' · ');
-  const directCount = ranked.filter((f) => f.pkg.direct).length;
+  const aiTargets = ranked.filter(aiCandidate).length;
   const lowered = ranked.filter((f) => f.exposure?.lowered).length;
   agent.note('rank', 'Ranking findings with fixed, published rules', {
     input: `KEV · EPSS ≥ 10% · severity · production vs dev · direct vs transitive${exposureOf ? ' · architecture exposure' : ''}`,
     output: `${tiers(ranked)}${lowered ? ` · ${plural(lowered, 'finding')} lowered by architecture` : ''}`,
     decision: willInvestigate
-      ? `Next: read the code for the top ${Math.min(30, directCount)} direct-dependency findings, most urgent first.`
+      ? aiTargets
+        ? `Next: read the code for the ${plural(Math.min(30, aiTargets), 'high-severity production finding')} a code check could raise, most urgent first.`
+        : 'No high-severity production findings in direct dependencies, so a code check could not change any priority.'
       : 'Ranking is final for this run (no code check).',
   });
 
   let ai: Awaited<ReturnType<typeof analyzeFindings>> = { verdicts: new Map(), status: 'disabled', warnings: [] };
-  if (willInvestigate && ranked.length) {
+  if (willInvestigate && aiTargets > 0) {
     ai = await agent.run(
       'gemini',
       'Reading your code for calls to the vulnerable functions',
@@ -334,7 +346,7 @@ async function runScan(req: ScanRequest, onStep?: (step: AgentStep) => void, sig
     );
     notes.push(...ai.warnings);
   } else {
-    agent.note('gemini', 'Code check skipped', { output: !sources.length ? 'No source code provided' : !aiEnabled ? 'Not included in your plan' : budgetUsed ? "This month's AI budget is used up" : 'No Gemini key configured' }, 'skipped');
+    agent.note('gemini', 'Code check skipped', { output: willInvestigate ? 'No high-severity production findings in direct dependencies: a code check could not change any priority' : !sources.length ? 'No source code provided' : !aiEnabled ? 'Not included in your plan' : budgetUsed ? "This month's AI budget is used up" : 'No Gemini key configured' }, 'skipped');
   }
 
   // AI can only raise a tier, so rescoring with verdicts is safe.
@@ -348,7 +360,7 @@ async function runScan(req: ScanRequest, onStep?: (step: AgentStep) => void, sig
     'verify',
     'Finding the smallest safe upgrade for each package',
     { input: 'fixed versions from OSV → re-query OSV for each candidate → next releases from npm if still vulnerable', sources: [SOURCES.osv, SOURCES.npm] },
-    () => planUpgrades(matches).catch((e) => {
+    () => plansEarly.catch((e) => {
       if (e instanceof OfflineMissError) throw e;
       throw new ScanError(sourceMessage(/registry\.npmjs/.test(String(e)) ? 'the npm registry' : 'OSV.dev (the vulnerability database)', e), 502);
     }),
