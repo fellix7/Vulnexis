@@ -7,6 +7,7 @@ import { EXPOSURE_TEXT } from './exposure'
 import { computeFunnel } from './funnel'
 import { depPath, formatEpss } from './format'
 import { effectiveTier, findingKey, isLowered, type ReviewState } from './review'
+import { priorityExplanation, reportDate } from './report'
 import { SEVERITY_LABEL, TIER_LABEL, TIER_ORDER } from './tiers'
 
 type RGB = [number, number, number]
@@ -103,8 +104,7 @@ export function buildPdf(result: ScanResult, review: ReviewState, opts: { projec
   doc.setFont('helvetica', 'bold').setFontSize(13).setTextColor(...INK)
   doc.text(pdfText(opts.projectName), M, y)
   y += 16
-  const scanned = new Date(result.scannedAt)
-  const when = Number.isNaN(scanned.getTime()) ? result.scannedAt : scanned.toUTCString().replace(' GMT', ' UTC')
+  const when = reportDate(result.scannedAt)
   const ai = result.aiStatus === 'ok' ? 'on' : result.aiStatus === 'disabled' ? 'off' : 'failed (rules only)'
   para(`Scanned ${when}  ·  ${result.packageCount} packages  ·  ${result.findings.length} findings  ·  AI code check ${ai}`, 9.5, MUTED)
   if (opts.demo) para('DEMO DATA. Not a real scan.', 10, TIER_COLOR.FIX_NOW, 'bold')
@@ -224,8 +224,6 @@ export function buildPdf(result: ScanResult, review: ReviewState, opts: { projec
   return doc.output('blob')
 }
 
-const DUPLICATE_REASON = /^(EPSS\b|Severity:|Dev-only|Production dependency|Direct dependency|Transitive dependency|Via )/
-
 function findingRow(f: Finding, review: ReviewState, result: ScanResult): RowInput {
   const r = review[findingKey(f)]
   const risk = [
@@ -235,12 +233,8 @@ function findingRow(f: Finding, review: ReviewState, result: ScanResult): RowInp
     f.pkg.dev ? 'Dev only' : 'Production',
     f.pkg.direct ? 'Direct' : 'Transitive',
   ].filter(Boolean)
-  // The scorer's reasons also list severity, EPSS, prod/dev, direct/transitive and the chain: the Risk and Package
-  // columns already show those, so keep only the deciding reasons (KEV, exposure, AI code check, malicious).
-  const why = f.reasons.filter((s) => !DUPLICATE_REASON.test(s)).map((s) => s.replace(/`/g, ''))
+  const why = priorityExplanation(f, r)
   if (f.ai && r?.ai) why.push(`Reviewer ${r.ai} the AI verdict.`)
-  if (isLowered(f, r)) why.push(`Lowered by reviewer from ${TIER_LABEL[f.tier]}.`)
-  if (why.length === 0) why.push('Severity and exploit likelihood (see Risk).')
   const plan = result.plans.find((p) => p.name === f.pkg.name && p.from === f.pkg.version)
   const fix = plan?.to ? `-> ${plan.to}${plan.viaParent ? ` via ${plan.viaParent}` : ''}` : 'No verified fix'
   const chain = depPath(f.pkg.path, f.pkg.name)

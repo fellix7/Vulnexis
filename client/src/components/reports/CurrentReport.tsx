@@ -15,7 +15,7 @@ const PREVIEW_LINES = 25
 export function CurrentReport({ current }: { current: ScanRecord }) {
   const { result, review } = current
   const demo = current.source === 'demo'
-  const markdown = useMemo(() => buildMarkdown(result, review, demo ? 'mock' : 'api'), [result, review, demo])
+  const markdown = useMemo(() => buildMarkdown(result, review, demo ? 'mock' : 'api', current.projectName), [result, review, demo, current.projectName])
   const lines = useMemo(() => markdown.split('\n'), [markdown])
   const counts = useMemo(() => tierCounts(result.findings, review), [result, review])
   const decisions = useMemo(() => reviewerDecisions(result.findings, review).length, [result, review])
